@@ -70,13 +70,18 @@ import { CanvasRenderer } from 'echarts/renderers';
 import isEqual from 'lodash/isEqual';
 import merge from 'lodash/merge';
 import type { MouseEvent } from 'react';
-import { forwardRef, useCallback, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { useResizeObserver } from 'use-resize-observer';
 
 import { ANNOTATION_Y_AXIS, AnnotationTooltip, buildAnnotationSeries } from './annotations/AnnotationTooltip';
 import type { TimeSeriesAnnotation } from './utils/annotation';
 import type { ExemplarChartData } from './utils/data-transform';
-import { axisStartMs, EXEMPLAR_SERIES_ID_PREFIX, EXEMPLAR_SYMBOL_SIZE, getExemplarSeries } from './utils/data-transform';
+import {
+  axisStartMs,
+  EXEMPLAR_SERIES_ID_PREFIX,
+  EXEMPLAR_SYMBOL_SIZE,
+  getExemplarSeries,
+} from './utils/data-transform';
 import { createTimezoneAwareAxisFormatter } from './utils/timezone-formatter';
 
 registerECharts([
@@ -112,6 +117,29 @@ interface HoveredExemplar {
 const EXEMPLAR_HOVER_RADIUS = (Math.SQRT2 * EXEMPLAR_SYMBOL_SIZE) / 2;
 
 const CHART_SX = { width: '100%', height: '100%' };
+
+/**
+ * A screen read by touch alone (a phone, a tablet without a mouse): there a
+ * drag that starts on a chart is the page's scroll, not a zoom, and a value is
+ * read by scrubbing, since nothing hovers.
+ */
+export const touchOnly = (): boolean =>
+  typeof window !== 'undefined' && window.matchMedia?.('(hover: none) and (pointer: coarse)').matches === true;
+
+/**
+ * A zoom narrower than this share of the range shown is a click or a tap that
+ * moved a little, not a choice: taken, it left a range that starts where it
+ * ends and every panel empty.
+ */
+export const MIN_ZOOM_SHARE = 0.01;
+
+export const zoomTooSmall = (start: number, end: number, rangeMs: number): boolean =>
+  !(end - start >= rangeMs * MIN_ZOOM_SHARE && end > start);
+
+/** How far a finger moves before a touch is a scrub (sideways) or the page's scroll (up or down). */
+const TOUCH_SLOP = 8;
+/** How long a value stays read out after the finger lifts. */
+const READOUT_MS = 2500;
 
 export interface TimeChartProps {
   height: number;
@@ -231,6 +259,10 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
   const [pinnedExemplarPos, setPinnedExemplarPos] = useState<CursorCoordinates | null>(null);
   const [pinnedAnnotationPos, setPinnedAnnotationPos] = useState<CursorCoordinates | null>(null);
   const { timeZone, formatWithUserTimeZone } = useTimeZone();
+  const touch = useMemo(() => touchOnly(), []);
+  const gesture = useRef<{ x: number; y: number; mode: 'pending' | 'scrub' | 'scroll' } | null>(null);
+  const readoutTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => (): void => clearTimeout(readoutTimer.current), []);
 
   const getTimezoneAwareAxisFormatter = useCallback(
     (rangeMs: number): ((value: number) => string) => createTimezoneAwareAxisFormatter(rangeMs, timeZone),
@@ -293,6 +325,10 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
         const xAxisStartValue = params.batch[0].startValue;
         const xAxisEndValue = params.batch[0].endValue;
         if (xAxisStartValue !== undefined && xAxisEndValue !== undefined) {
+          if (zoomTooSmall(Number(xAxisStartValue), Number(xAxisEndValue), timeScale.endMs - timeScale.startMs)) {
+            if (chartRef.current !== undefined) restoreChart(chartRef.current);
+            return;
+          }
           const zoomEvent: ZoomEventData = {
             start: xAxisStartValue,
             end: xAxisEndValue,
@@ -301,7 +337,7 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
         }
       },
       finished: (): void => {
-        if (chartRef.current !== undefined) {
+        if (chartRef.current !== undefined && !touch) {
           enableDataZoom(chartRef.current);
         }
       },
@@ -368,7 +404,7 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
         setHoveredExemplar(null);
       },
     };
-  }, [annotations, onDataZoom]);
+  }, [annotations, onDataZoom, timeScale, touch]);
 
   // Generate annotation series for ECharts markArea (range), markLine (point), and markPoint (markers under X-axis)
   const annotationYAxisIndex = Array.isArray(yAxis) ? yAxis.length : 1;
@@ -407,6 +443,52 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
         ? [...seriesMapping, pinnedCrosshair, ...annotationSeries, ...exemplarSeries]
         : [...seriesMapping, ...annotationSeries, ...exemplarSeries];
 
+    const allTooltip = (params: unknown): string =>
+      allSeriesTooltipHtml(params, new Set(seriesMapping.map((s) => String(s.id))), format, seriesFormatMap);
+    let tooltip: TooltipComponentOption;
+    if (touch) {
+      tooltip = {
+        show: true,
+        showContent: true,
+        trigger: 'axis',
+        triggerOn: 'none',
+        confine: true,
+        transitionDuration: 0,
+        // Above the finger, at the top of the chart: a value under a fingertip cannot be read.
+        position: (
+          point: number[],
+          _params: unknown,
+          _dom: unknown,
+          _rect: unknown,
+          size: { contentSize: number[]; viewSize: number[] },
+        ): number[] => [
+          Math.min(
+            Math.max(0, (point[0] ?? 0) - (size.contentSize[0] ?? 0) / 2),
+            (size.viewSize[0] ?? 0) - (size.contentSize[0] ?? 0),
+          ),
+          0,
+        ],
+        formatter: allTooltip,
+      };
+    } else {
+      tooltip = allSeriesTooltip
+        ? {
+            show: true,
+            showContent: true,
+            trigger: 'axis',
+            appendToBody: true,
+            formatter: allTooltip,
+          }
+        : {
+            show: true,
+            // ECharts tooltip content hidden by default since we use custom tooltip instead.
+            // Stacked bar uses ECharts tooltip so subgroup data shows correctly.
+            showContent: isStackedBar,
+            trigger: isStackedBar ? 'item' : 'axis',
+            appendToBody: isStackedBar,
+          };
+    }
+
     const option: EChartsCoreOption = {
       dataset: dataset,
       series: updatedSeriesMapping,
@@ -428,23 +510,7 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
         ...(annotationSeries.length > 0 ? [ANNOTATION_Y_AXIS] : []),
       ],
       animation: false,
-      tooltip: allSeriesTooltip
-        ? {
-            show: true,
-            showContent: true,
-            trigger: 'axis',
-            appendToBody: true,
-            formatter: (params: unknown) =>
-              allSeriesTooltipHtml(params, new Set(seriesMapping.map((s) => String(s.id))), format, seriesFormatMap),
-          }
-        : {
-            show: true,
-            // ECharts tooltip content hidden by default since we use custom tooltip instead.
-            // Stacked bar uses ECharts tooltip so subgroup data shows correctly.
-            showContent: isStackedBar,
-            trigger: isStackedBar ? 'item' : 'axis',
-            appendToBody: isStackedBar,
-          },
+      tooltip,
       // https://echarts.apache.org/en/option.html#axisPointer
       axisPointer: {
         type: 'line',
@@ -452,6 +518,8 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
         triggerEmphasis: false, // https://github.com/apache/echarts/issues/18495
         triggerTooltip: false,
         snap: false, // xAxis.axisPointer.snap takes priority
+        // On touch the crosshair follows a scrub, not every finger that scrolls past.
+        ...(touch ? { triggerOn: 'none' } : {}),
       },
       toolbox: {
         feature: {
@@ -486,6 +554,9 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
     enablePinning,
     pinnedCrosshair,
     getTimezoneAwareAxisFormatter,
+    touch,
+    allSeriesTooltip,
+    seriesFormatMap,
   ]);
 
   // Only changes from another chart (or new series) can clear the local pin.
@@ -516,15 +587,58 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
     }
   }
 
+  /** Shows the values at a point of the page on this chart, and on every chart synced with it. */
+  function readout(box: HTMLElement, clientX: number, clientY: number): void {
+    const rect = box.getBoundingClientRect();
+    chartRef.current?.dispatchAction({ type: 'showTip', x: clientX - rect.left, y: clientY - rect.top });
+  }
+
+  function hideReadout(): void {
+    clearTimeout(readoutTimer.current);
+    chartRef.current?.dispatchAction({ type: 'hideTip' });
+    chartRef.current?.dispatchAction({ type: 'updateAxisPointer', currTrigger: 'leave' });
+  }
+
   return (
     <Box
       ref={containerRef}
-      style={{ height }}
+      style={{ height, ...(touch ? { touchAction: 'pan-y' } : {}) }}
+      onTouchStart={(e) => {
+        const t = e.touches[0];
+        clearTimeout(readoutTimer.current);
+        gesture.current = e.touches.length === 1 && t ? { x: t.clientX, y: t.clientY, mode: 'pending' } : null;
+      }}
+      onTouchMove={(e) => {
+        const g = gesture.current;
+        const t = e.touches[0];
+        if (!touch || !g || !t) return;
+        if (g.mode === 'pending') {
+          const dx = Math.abs(t.clientX - g.x);
+          const dy = Math.abs(t.clientY - g.y);
+          if (dy > TOUCH_SLOP && dy >= dx) g.mode = 'scroll';
+          else if (dx > TOUCH_SLOP) g.mode = 'scrub';
+        }
+        if (g.mode === 'scrub') readout(e.currentTarget, t.clientX, t.clientY);
+      }}
+      onTouchEnd={(e) => {
+        const g = gesture.current;
+        gesture.current = null;
+        if (!touch || !g || g.mode === 'scroll') return;
+        // A tap reads the value where it landed.
+        if (g.mode === 'pending') readout(e.currentTarget, g.x, g.y);
+        readoutTimer.current = setTimeout(hideReadout, READOUT_MS);
+      }}
+      onTouchCancel={() => {
+        gesture.current = null;
+        hideReadout();
+      }}
       // onContextMenu={(e) => {
       //   // TODO: confirm tooltip pinning works correctly on Windows, should e.preventDefault() be added here
       //   e.preventDefault(); // Prevent the default behaviour when right clicked
       // }}
       onClick={(e) => {
+        // A tap reads a value (above); it pins nothing.
+        if (touch) return;
         // Allows user to opt-in to multi tooltip pinning when Ctrl or Cmd key held down
         const isControlKeyPressed = e.ctrlKey || e.metaKey;
         if (isControlKeyPressed) {
@@ -705,7 +819,7 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
       }}
       onMouseEnter={() => {
         setShowTooltip(true);
-        if (chartRef.current !== undefined) {
+        if (chartRef.current !== undefined && !touch) {
           enableDataZoom(chartRef.current);
         }
       }}
@@ -725,6 +839,7 @@ export const TimeSeriesChartBase = forwardRef<ChartInstance, TimeChartProps>(fun
           Keep the time chart tooltip visible when pinned even if user hovers an annotation or exemplar,
           but do not show the mouse-following tooltip on top of a pinned exemplar tooltip. */}
       {showTooltip === true &&
+        !touch &&
         (tooltipPinnedCoords !== null ||
           (pinnedExemplar === null && hoveredAnnotation === null && hoveredExemplar === null)) &&
         (option.tooltip as TooltipComponentOption)?.showContent === false &&
