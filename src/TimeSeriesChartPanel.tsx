@@ -51,6 +51,7 @@ import type { BandEdge, TimeSeriesChartOptions } from './time-series-chart-model
 import {
   BAND_LABEL,
   DEFAULT_BAND_OPACITY,
+  DEFAULT_SHADE_OPACITY,
   DEFAULT_FORMAT,
   DEFAULT_VISUAL,
   THRESHOLD_PLOT_INTERVAL,
@@ -61,6 +62,7 @@ import { convertAnnotationToTimeSeriesAnnotation } from './utils/annotation';
 import type { ExemplarChartData } from './utils/data-transform';
 import {
   getBandSeries,
+  getShadeSeries,
   getTimeSeries,
   getTimeSeriesValues,
   getCommonTimeScaleForQueries,
@@ -312,6 +314,8 @@ function TimeSeriesChartPanelComponent(props: TimeSeriesChartProps): ReactElemen
       querySettings?: (typeof preparedQueries)[number]['querySettings'];
       edges: Partial<Record<BandEdge, TimeSeriesValueTuple[]>>;
     }> = [];
+    // Queries shown as shading, drawn after the datasets' series like the bands
+    const shades: Array<ReturnType<typeof getShadeSeries>> = [];
 
     for (const [queryIndex, { querySettings, series }] of preparedQueries.entries()) {
       const band: (typeof bands)[number] = {
@@ -348,6 +352,24 @@ function TimeSeriesChartPanelComponent(props: TimeSeriesChartProps): ReactElemen
         const isSelectAll = selectedLegendItems === 'ALL';
         const isSelected = !isSelectAll && !!selectedLegendItems[seriesId];
         const showTimeSeries = isSelected || isSelectAll;
+
+        if (querySettings?.display === 'shade') {
+          if (showTimeSeries) {
+            shades.push(
+              getShadeSeries(
+                seriesId,
+                values,
+                seriesColor,
+                querySettings.areaOpacity ?? DEFAULT_SHADE_OPACITY,
+                timeScale.stepMs,
+              ),
+            );
+          }
+          // In the legend to name and toggle it, with no values: an on/off state has none worth reading.
+          if (legend) legendItems.push({ id: seriesId, label: formattedSeriesName, color: seriesColor });
+          seriesIndex += 1;
+          continue;
+        }
 
         if (showTimeSeries) {
           // Use timeChartData.length to ensure the data that is passed into the tooltip accounts for
@@ -462,6 +484,8 @@ function TimeSeriesChartPanelComponent(props: TimeSeriesChartProps): ReactElemen
         ),
       );
     }
+
+    timeSeriesMapping.push(...shades);
 
     return {
       timeScale,

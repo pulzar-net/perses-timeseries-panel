@@ -20,6 +20,7 @@ import {
   axisStartMs,
   EXEMPLAR_SERIES_ID_PREFIX,
   getBandSeries,
+  getShadeSeries,
   interpolationOption,
   EXEMPLAR_SYMBOL_SIZE,
   convertPercentThreshold,
@@ -469,5 +470,29 @@ describe('axisStartMs', () => {
     expect(axisStartMs(start, [{ values: [[midnight, 6.8]] }, { values: [] }])).toBe(midnight);
     expect(axisStartMs(start, [{ values: [[start + 3_600_000, 1]] }])).toBe(start);
     expect(axisStartMs(start, [])).toBe(start);
+  });
+});
+
+describe('getShadeSeries', () => {
+  it('shades from each point above zero to the next, merging runs, and the last for one step', () => {
+    const shade = getShadeSeries(
+      's0',
+      [
+        [0, 1],
+        [10, 1],
+        [20, 0],
+        [30, null],
+        [40, 1],
+      ],
+      '#c98a4b',
+      0.2,
+      10,
+    );
+    expect(shade.data).toEqual([]);
+    expect(shade.markArea?.data).toEqual([
+      [{ xAxis: 0 }, { xAxis: 20 }],
+      [{ xAxis: 40 }, { xAxis: 50 }],
+    ]);
+    expect(shade.markArea?.itemStyle).toEqual({ color: '#c98a4b', opacity: 0.2 });
   });
 });

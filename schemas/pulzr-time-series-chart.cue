@@ -80,8 +80,9 @@ spec: close({
 	format?:      common.#format
 	negativeY?:   bool // render the query's series below the X axis
 	stack?:       bool
-	// The query as bars or a line, whatever the panel's display.
-	display?: "line" | "bar"
+	// The query as bars or a line, whatever the panel's display; "shade",
+	// full height behind the lines wherever a series is above zero (on/off states).
+	display?: "line" | "bar" | "shade"
 	// Its own y axis: on the right, or with no axis drawn.
 	axis?: "right" | "hidden"
 }]

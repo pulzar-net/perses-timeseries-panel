@@ -58,8 +58,12 @@ export interface QuerySettingsOptions {
    */
   negativeY?: boolean;
   stack?: boolean;
-  /** The query drawn as bars or as a line, whatever the panel's `visual.display`: bars with a line over them. */
-  display?: 'line' | 'bar';
+  /**
+   * The query drawn as bars or as a line, whatever the panel's `visual.display`: bars with a line over them.
+   * `shade`: an on/off state, shaded the full height of the chart wherever a series is above zero, behind the lines
+   * (a heater's running time under the temperature), at `areaOpacity` (0.2 by default), with no values.
+   */
+  display?: 'line' | 'bar' | 'shade';
   /**
    * The query's own y axis even where its unit is the panel's: `right`, on the right with its own scale; `hidden`,
    * its own scale with no axis drawn (a line read against nothing but its shape and tooltip).
@@ -176,6 +180,7 @@ export const POINT_SIZE_OFFSET = 1.5;
 export const DEFAULT_POINT_RADIUS = DEFAULT_LINE_WIDTH + POINT_SIZE_OFFSET;
 export const DEFAULT_CONNECT_NULLS = false;
 export const DEFAULT_BAND_OPACITY = 0.15;
+export const DEFAULT_SHADE_OPACITY = 0.2;
 
 /** The label, and its two values, that mark a series as a band edge. */
 export const BAND_LABEL = 'band';

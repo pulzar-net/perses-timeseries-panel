@@ -233,6 +233,38 @@ export function getBandSeries(
 }
 
 /**
+ * An on/off series as shading: full height wherever its value is above zero,
+ * from each point to the next (the last for one step), adjacent runs merged.
+ * A markArea on a series with no data, so it moves no axis and reads no
+ * dataset; like a band, it comes after every series that has one.
+ */
+export function getShadeSeries(
+  id: string,
+  values: TimeSeriesValueTuple[],
+  color: string,
+  opacity: number,
+  stepMs: number,
+): LineSeriesOption {
+  const areas: Array<[{ xAxis: number }, { xAxis: number }]> = [];
+  values.forEach(([t, v], i) => {
+    if (v === null || v <= 0) return;
+    const end = values[i + 1]?.[0] ?? t + stepMs;
+    const last = areas[areas.length - 1];
+    if (last && last[1].xAxis === t) last[1].xAxis = end;
+    else areas.push([{ xAxis: t }, { xAxis: end }]);
+  });
+  return {
+    type: 'line',
+    id,
+    data: [],
+    silent: true,
+    tooltip: { show: false },
+    z: 0,
+    markArea: { silent: true, itemStyle: { color, opacity }, data: areas },
+  };
+}
+
+/**
  * Gets an ECharts scatter series rendering exemplar markers for a single series.
  * Each data item embeds its exemplar (and series labels) so the metadata dialog
  * can be populated when a marker is clicked.
@@ -442,6 +474,9 @@ export function getTimeSeriesValues(series: TimeSeries, timeScale: TimeScale): T
  * day's bucket that begins before a live range does (the first day of the
  * last 7 days, from midnight) is drawn where it begins, not off the chart.
  */
-export function axisStartMs(startMs: number, data: ReadonlyArray<{ values: ReadonlyArray<readonly [number, unknown]> }>): number {
+export function axisStartMs(
+  startMs: number,
+  data: ReadonlyArray<{ values: ReadonlyArray<readonly [number, unknown]> }>,
+): number {
   return Math.min(startMs, ...data.map((s) => s.values[0]?.[0] ?? Infinity));
 }
